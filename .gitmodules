@@ -1,5 +1,0 @@
-[submodule "godot"]
-	path = godot
-	url = https://github.com/Diginaat/godot
-	branch = godot-diginaat-main
-	shallow = true
