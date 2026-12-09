@@ -1,5 +1,12 @@
 # Update log
 
+## 2026-12-09 (DDGI flicker fixes, unmeasured)
+
+* **Changed**: three flicker fixes for [DDGI](/ddgi/overview.md), written without a GPU or a GLSL compiler,
+  so not built or measured: the brightness clamp for every preset and realtime updates, realtime rays 64 -> 128,
+  and a noise-aware distance blend (`distance_noise_filter`). See the DDGI.md findings log (2026-12-09)
+  and [stability research](/ddgi/improvements/stability-research.md). Gamma encoding was left out on purpose.
+
 ## 2026-12-07 (fork README)
 
 * **Updated**: the [project overview](/project/overview.md) and repository README

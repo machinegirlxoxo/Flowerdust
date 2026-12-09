@@ -290,6 +290,23 @@ shared vec2 shared_fixed[DDGI_MAX_FIXED_RAYS];
 shared vec3 shared_fixed_dirs[DDGI_MAX_FIXED_RAYS];
 #else
 #define TILE_TEXELS ddgi.atlas.y
+
+// The same noise rule as the irradiance texels: the standard error of the
+// texel's mean distance, relative to it, lets a noisy update in with down to
+// half the weight. With a sharp lobe few rays reach a texel, and a noisy mean
+// distance made the visibility test flip (light leaking on and off).
+// ddgi.smoothing.w = 0 (rendering/global_illumination/ddgi/distance_noise_filter)
+// keeps the plain hysteresis.
+float ddgi_distance_hysteresis(float p_hysteresis, vec2 p_sum, float p_weight_sum, float p_weight_sq_sum) {
+	if (ddgi.smoothing.w < 0.5 || p_hysteresis <= 0.0 || p_weight_sum <= 0.0) {
+		return p_hysteresis;
+	}
+	float mean_d = p_sum.x / p_weight_sum;
+	float variance = max(p_sum.y / p_weight_sum - mean_d * mean_d, 0.0);
+	float effective_rays = p_weight_sum * p_weight_sum / max(p_weight_sq_sum, 1e-8);
+	float texel_noise = sqrt(variance / effective_rays) / max(mean_d, 0.1);
+	return mix(p_hysteresis, 1.0 - (1.0 - p_hysteresis) * 0.5, clamp(texel_noise * 2.0, 0.0, 1.0));
+}
 #endif
 
 void main() {
@@ -420,6 +437,7 @@ void main() {
 		vec3 dirs[4];
 		vec2 sums[4];
 		float weight_sums[4];
+		float weight_sq_sums[4];
 		bool valid[4];
 		for (int k = 0; k < 4; k++) {
 			ivec2 texel = first + ivec2(k & 1, k >> 1) * 8;
@@ -427,6 +445,7 @@ void main() {
 			dirs[k] = ddgi_texel_direction(texel, uint(texels));
 			sums[k] = vec2(0.0);
 			weight_sums[k] = 0.0;
+			weight_sq_sums[k] = 0.0;
 		}
 		for (uint i = 0u; i < ray_count; i++) {
 			vec4 ray = shared_rays[i];
@@ -442,6 +461,7 @@ void main() {
 				float w = c32 * c16 * c2 * ray.z;
 				sums[k] += ray.xy * w;
 				weight_sums[k] += w;
+				weight_sq_sums[k] += w * w;
 			}
 		}
 		for (int k = 0; k < 4; k++) {
@@ -454,7 +474,8 @@ void main() {
 				previous = vec2(max_distance, max_distance * max_distance);
 			}
 			vec2 result = weight_sums[k] > 0.0 ? sums[k] / weight_sums[k] : previous;
-			imageStore(ddgi_atlas, origin + texel, vec4(mix(result, previous, hysteresis), 0.0, 0.0));
+			float texel_hysteresis = ddgi_distance_hysteresis(hysteresis, sums[k], weight_sums[k], weight_sq_sums[k]);
+			imageStore(ddgi_atlas, origin + texel, vec4(mix(result, previous, texel_hysteresis), 0.0, 0.0));
 		}
 	} else
 #endif
@@ -503,6 +524,7 @@ void main() {
 #else
 			vec2 sum = vec2(0.0);
 			float weight_sum = 0.0;
+			float weight_sq_sum = 0.0;
 			for (uint i = 0u; i < ray_count; i++) {
 				vec4 ray = shared_rays[i];
 				float c = max(0.0, dot(texel_dir, shared_dirs[i]));
@@ -515,13 +537,15 @@ void main() {
 				float w = c32 * c16 * c2 * ray.z;
 				sum += ray.xy * w;
 				weight_sum += w;
+				weight_sq_sum += w * w;
 			}
 			vec2 previous = imageLoad(ddgi_atlas, origin + texel).rg;
 			if (any(isnan(previous))) {
 				previous = vec2(max_distance, max_distance * max_distance);
 			}
 			vec2 result = weight_sum > 0.0 ? sum / weight_sum : previous;
-			imageStore(ddgi_atlas, origin + texel, vec4(mix(result, previous, hysteresis), 0.0, 0.0));
+			float texel_hysteresis = ddgi_distance_hysteresis(hysteresis, sum, weight_sum, weight_sq_sum);
+			imageStore(ddgi_atlas, origin + texel, vec4(mix(result, previous, texel_hysteresis), 0.0, 0.0));
 #endif
 		}
 	}

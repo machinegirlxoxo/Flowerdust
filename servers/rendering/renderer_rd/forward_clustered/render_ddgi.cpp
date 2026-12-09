@@ -111,11 +111,11 @@ RenderDDGI::Quality RenderDDGI::get_quality() {
 	q.irradiance_texels = CLAMP(q.irradiance_texels, 4u, 16u);
 	q.distance_texels = CLAMP(q.distance_texels, 8u, 32u);
 	q.gpu_time_budget_ms = MAX(0.0f, GLOBAL_GET_CACHED(float, "rendering/global_illumination/ddgi/gpu_time_budget_ms"));
-	// Low has the fewest probe updates per frame; the clamp brings its flicker
-	// to Medium's or below. Medium and higher are steady without it.
-	if (preset == 0 || preset >= 4) {
-		q.brightness_clamp = MAX(0.0f, GLOBAL_GET_CACHED(float, "rendering/global_illumination/ddgi/brightness_clamp"));
-	}
+	// The clamp brings Low's flicker to Medium's or below (0.077 to 0.028), and
+	// Medium's own is 0.027 without it. It is applied to every preset now, so
+	// the realtime path (fewer rays per update) and the higher presets get the
+	// same protection against single bright rays; 0 turns it off.
+	q.brightness_clamp = MAX(0.0f, GLOBAL_GET_CACHED(float, "rendering/global_illumination/ddgi/brightness_clamp"));
 	q.apply_block = 1u << CLAMP(GLOBAL_GET_CACHED(int, "rendering/global_illumination/ddgi/apply_resolution"), 0, 3);
 	return q;
 }
@@ -620,6 +620,7 @@ void RenderDDGI::_write_frame_data(ViewportData *p_data, const RenderDataRD *p_r
 		r_gpu.smoothing[0] = transition_frames > 1.0f ? 1.0f - Math::exp(-1.0f / transition_frames) : 1.0f;
 	}
 	r_gpu.smoothing[2] = q.brightness_clamp;
+	r_gpu.smoothing[3] = GLOBAL_GET_CACHED(bool, "rendering/global_illumination/ddgi/distance_noise_filter") ? 1.0f : 0.0f;
 
 	// What rays that leave the scene see: the sky, or the ambient color when
 	// there is no sky to sample.

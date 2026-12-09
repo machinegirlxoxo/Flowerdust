@@ -635,6 +635,23 @@ How to read them:
 
 Newest first. Note the date, the commit, what you saw or changed.
 
+- **2026-12-09, flicker fixes (not built or measured yet).** Three changes
+  against the flicker that remains. (1) The brightness clamp
+  (`brightness_clamp`) now applies to every preset and to realtime updates,
+  not only Low and Custom. (2) `realtime_rays_per_probe` defaults to 128 (was
+  64): Low flickered 2.7x more than Medium at 64 rays, and realtime updates
+  had the same ray count; costs twice the ray tracing in realtime volumes and
+  `rays x 16384 x 16` bytes (32 MiB) for the ray bounce buffer. (3) Distance
+  texels blend noise-aware (`distance_noise_filter`, default on, passed in
+  `ddgi.smoothing.w`): the same rule as the irradiance texels, so a noisy
+  mean distance no longer flips the visibility test. Written on a machine
+  without a GPU or a GLSL compiler: build, then run the flicker, weather,
+  scroll and bake tests of the [protocol](kb/tooling/ddgi-test-protocol.md)
+  against the previous build (`flicker_std`, patchiness, lag, `mean_linear`)
+  and the realtime view with `--rt_rays=64` against 128. Not done:
+  perceptual (gamma) irradiance encoding, because it changes the atlas
+  contents (baked data) and the sampling.
+
 - **2026-11-01, adaptive update budget.** DDGI cost the same in a static
   scene as in a changing one (interior, 1080p, Medium: 1.38 ms): the
   scheduler raised `rate_scale` whenever less than 90% of the budget was
