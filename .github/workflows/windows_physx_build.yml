@@ -1,0 +1,158 @@
+name: 🏁 Windows editor build (PhysX, Blast, Flow)
+
+# Builds this fork's Windows editor the way devtools/setup/setup_dev_windows.ps1
+# does locally: the PhysX, Blast and Flow SDKs first (cached), then the editor
+# with production=yes. The result is uploaded as an artifact.
+#
+# Run it from the Actions tab (needs this file on the default branch), or push
+# a branch named build-windows/<anything>.
+#
+# Not built here: PhysX GPU dynamics (needs the CUDA Toolkit, which the hosted
+# runner does not have) and the .NET editor. The editor has CPU PhysX, Blast
+# and Flow. Windows runner minutes count double on a private repository.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["build-windows/**"]
+
+concurrency:
+  group: ${{ github.workflow }}|${{ github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  PYTHONIOENCODING: utf8
+  SCONS_CACHE_MSVC_CONFIG: true
+
+jobs:
+  windows-physx-editor:
+    runs-on: windows-latest
+    name: Editor (target=editor, production=yes)
+    timeout-minutes: 340
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      # The SDKs take a long time to build and only change when the pin, the
+      # patches or the presets in modules/godot_physx/misc change.
+      - name: Restore PhysX, Blast and Flow SDKs
+        id: sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: physx-sdk
+          key: physx-sdk-windows-${{ hashFiles('modules/godot_physx/misc/build_physx.py', 'modules/godot_physx/misc/physx_presets/**', 'modules/godot_physx/misc/physx_patches/**') }}
+
+      - name: Build PhysX, Blast and Flow SDKs
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          python modules/godot_physx/misc/build_physx.py --blast --flow --src "$env:GITHUB_WORKSPACE\physx-sdk"
+          if ($LASTEXITCODE -ne 0) { throw "build_physx.py failed" }
+
+      - name: Check the SDKs and write custom.py
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:GITHUB_WORKSPACE "physx-sdk"
+          $physx = Join-Path $sdk "physx\install\vc17win64-godot\PhysX"
+          $blast = Join-Path $sdk "blast\_build\windows-x86_64\release\blast-sdk"
+          $flow = Join-Path $sdk "flow"
+          foreach ($path in @($physx, $blast, (Join-Path $flow "_build\windows-x86_64\release\nvflow.dll"))) {
+            if (-not (Test-Path $path)) { throw "Missing $path after the SDK build" }
+          }
+          @"
+          physx_sdk = r"$physx"
+          physx_gpu = "no"
+          blast_sdk = r"$blast"
+          flow_sdk = r"$flow"
+          "@ | Set-Content -Path custom.py -Encoding ascii
+          Get-Content custom.py
+
+      - name: Restore Godot build cache
+        uses: ./.github/actions/godot-cache-restore
+        with:
+          cache-name: windows-physx-editor
+        continue-on-error: true
+
+      - name: Download Direct3D 12 SDK components
+        shell: sh
+        id: d3d12-sdk
+        run: |
+          if python ./misc/scripts/install_d3d12_sdk_windows.py; then
+            echo "D3D12_ENABLED=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Direct3D 12 SDK installation failed, building without Direct3D 12 support."
+            echo "D3D12_ENABLED=no" >> "$GITHUB_OUTPUT"
+          fi
+        continue-on-error: true
+
+      - name: Download pre-built AccessKit
+        id: accesskit-download
+        uses: ./.github/actions/fetch-gh-release-asset
+        with:
+          repo: godotengine/godot-accesskit-c-static
+          version: tags/0.21.1
+          file: accesskit-c-0.21.1.zip
+          target: accesskit-c-0.21.1/accesskit_c.zip
+        continue-on-error: true
+
+      - name: Extract pre-built AccessKit
+        if: steps.accesskit-download.outcome == 'success'
+        shell: bash
+        run: unzip -o accesskit-c-0.21.1/accesskit_c.zip
+
+      - name: Set AccessKit enabled
+        id: accesskit-sdk
+        shell: bash
+        run: |
+          if [ "${{ steps.accesskit-download.outcome }}" = "success" ]; then
+            echo "ACCESSKIT_ENABLED=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::AccessKit download failed, building without AccessKit support."
+            echo "ACCESSKIT_ENABLED=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compilation
+        uses: ./.github/actions/godot-build
+        with:
+          platform: windows
+          target: editor
+          scons-flags: >-
+            production=yes
+            d3d12=${{ steps.d3d12-sdk.outputs.D3D12_ENABLED }}
+            accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }}
+
+      - name: Save Godot build cache
+        uses: ./.github/actions/godot-cache-save
+        with:
+          cache-name: windows-physx-editor
+        continue-on-error: true
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $exe = "bin\godot.windows.editor.x86_64.console.exe"
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "--version failed" }
+          # The PhysX module must be compiled in, not skipped for a missing SDK:
+          # its build copies the Blast and Flow DLLs next to the editor.
+          foreach ($dll in @("NvBlast.dll", "nvflow.dll")) {
+            if (-not (Test-Path "bin\$dll")) { throw "bin\$dll is missing: the godot_physx module was not built" }
+          }
+
+      - name: Prepare artifact
+        shell: pwsh
+        run: |
+          Remove-Item bin/build_deps -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item bin/* -Include *.exp,*.lib,*.pdb -Force -ErrorAction SilentlyContinue
+          Get-ChildItem bin | Select-Object Name, @{n = "MB"; e = { [math]::Round($_.Length / 1MB, 1) } }
+
+      - name: Upload artifact
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: godot-windows-editor-physx
+          path: |
+            bin/*.exe
+            bin/*.dll
